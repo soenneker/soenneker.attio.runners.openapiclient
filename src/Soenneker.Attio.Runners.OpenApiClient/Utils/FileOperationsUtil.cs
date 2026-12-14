@@ -117,13 +117,12 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         foreach (string sourceFilePath in sourceFilePaths)
         {
-            string json = await _fileUtil.Read(sourceFilePath, log: false, cancellationToken);
-            var sourceDocument = JsonNode.Parse(json) as JsonObject ??
+            var sourceDocument = (await ReadDocument(sourceFilePath, cancellationToken)) as JsonObject ??
                                  throw new JsonException($"OpenAPI document '{sourceFilePath}' must have a JSON object at its root.");
 
             if (mergedDocument == null)
             {
-                mergedDocument = (JsonObject) sourceDocument.DeepClone();
+                mergedDocument = sourceDocument;
                 continue;
             }
 
@@ -265,9 +264,8 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             {
                 try
                 {
-                    List<string> dirFiles = await _directoryUtil.GetFilesByExtension(dir, "", false, cancellationToken);
-                    List<string> subDirs = await _directoryUtil.GetAllDirectories(dir, cancellationToken);
-                    if (dirFiles.Count == 0 && subDirs.Count == 0)
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
                     {
                         await _directoryUtil.Delete(dir, cancellationToken);
                         if (_logger.IsEnabled(LogLevel.Information))
@@ -284,6 +282,18 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         {
             _logger.LogError(ex, "An error occurred while cleaning the directory: {DirectoryPath}", directoryPath);
         }
+    }
+
+    private async ValueTask<JsonNode?> ReadDocument(string path, CancellationToken cancellationToken)
+    {
+        await using FileStream stream = _fileUtil.OpenRead(path, log: false);
+        int first = stream.ReadByte();
+        stream.Position = 0;
+        // Retain StreamReader's UTF-16 and UTF-32 BOM support for non-UTF-8 specifications.
+        if (first is 0xff or 0xfe or 0)
+            return JsonNode.Parse(await _fileUtil.Read(path, log: false, cancellationToken));
+
+        return await JsonNode.ParseAsync(stream, cancellationToken: cancellationToken);
     }
 
     private async ValueTask BuildAndPush(string gitDirectory, CancellationToken cancellationToken)
