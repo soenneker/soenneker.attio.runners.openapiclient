@@ -26,6 +26,11 @@ namespace Soenneker.Attio.Runners.OpenApiClient.Utils;
 /// <inheritdoc cref="IFileOperationsUtil"/>
 public sealed class FileOperationsUtil : IFileOperationsUtil
 {
+    private static readonly Action<ILogger, string, Exception?> _fileDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted file: {FilePath}");
+    private static readonly Action<ILogger, string, Exception?> _directoryDeleted =
+        LoggerMessage.Define<string>(LogLevel.Information, default, "Deleted empty directory: {DirectoryPath}");
+
     private readonly ILogger<FileOperationsUtil> _logger;
     private readonly IConfiguration _configuration;
     private readonly IGitUtil _gitUtil;
@@ -93,7 +98,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         await DeleteAllExceptCsproj(srcDirectory, cancellationToken);
 
         await _kiotaUtil.Generate(fixedFilePath, "AttioOpenApiClient", Constants.Library, gitDirectory, cancellationToken).NoSync();
-        await _openApiFixer.SanitizeGeneratedEnumMembers(Path.Combine(gitDirectory, "src", Constants.Library), cancellationToken).NoSync();
+        await _openApiFixer.SanitizeGeneratedEnumMembers(srcDirectory, cancellationToken).NoSync();
 
         await BuildAndPush(gitDirectory, cancellationToken).NoSync();
     }
@@ -135,8 +140,9 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         if (mergedDocument == null)
             throw new InvalidOperationException("At least one OpenAPI document is required for merging.");
 
-        await _fileUtil.WriteAtomically(targetFilePath, mergedDocument.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), log: false,
-            cancellationToken).NoSync();
+        await _fileUtil.WriteAtomically(targetFilePath,
+            (stream, token) => new ValueTask(JsonSerializer.SerializeAsync(stream, mergedDocument, SpecificationJsonContext.Default.JsonObject, token)),
+            log: false, cancellationToken).NoSync();
     }
 
     private static void MergeComponents(JsonObject targetDocument, JsonObject sourceDocument, string sourceFilePath)
@@ -211,12 +217,16 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
             return;
         }
 
+        if (sourceTags.Count == 0)
+            return;
+
+        var names = new HashSet<string?>(targetTags.Count, StringComparer.Ordinal);
+        foreach (JsonNode? targetTag in targetTags)
+            names.Add(targetTag?["name"]?.GetValue<string>());
+
         foreach (JsonNode? sourceTag in sourceTags)
         {
-            string? sourceName = sourceTag?["name"]?.GetValue<string>();
-            bool exists = targetTags.Any(targetTag => targetTag?["name"]?.GetValue<string>() == sourceName);
-
-            if (!exists)
+            if (names.Add(sourceTag?["name"]?.GetValue<string>()))
                 targetTags.Add(sourceTag?.DeepClone());
         }
     }
@@ -246,8 +256,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                     try
                     {
                         await _fileUtil.Delete(file, ignoreMissing: true, log: false, cancellationToken);
-                        if (_logger.IsEnabled(LogLevel.Information))
-                            _logger.LogInformation("Deleted file: {FilePath}", file);
+                        _fileDeleted(_logger, file, null);
                     }
                     catch (Exception ex)
                     {
@@ -268,8 +277,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                     if (!System.IO.Directory.EnumerateFileSystemEntries(dir).Any())
                     {
                         await _directoryUtil.Delete(dir, cancellationToken);
-                        if (_logger.IsEnabled(LogLevel.Information))
-                            _logger.LogInformation("Deleted empty directory: {DirectoryPath}", dir);
+                        _directoryDeleted(_logger, dir, null);
                     }
                 }
                 catch (Exception ex)
