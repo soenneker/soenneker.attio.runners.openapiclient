@@ -131,6 +131,7 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
                 continue;
             }
 
+            // Each source is private to this iteration. Detach accepted nodes instead of cloning their subtrees.
             MergeNamedObject(mergedDocument, sourceDocument, "paths", sourceFilePath);
             MergeNamedObject(mergedDocument, sourceDocument, "webhooks", sourceFilePath);
             MergeComponents(mergedDocument, sourceDocument, sourceFilePath);
@@ -152,25 +153,28 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         if (targetDocument["components"] is not JsonObject targetComponents)
         {
-            targetDocument["components"] = sourceComponents.DeepClone();
+            sourceDocument.Remove("components");
+            targetDocument["components"] = sourceComponents;
             return;
         }
 
-        foreach ((string componentType, JsonNode? sourceValue) in sourceComponents)
+        for (var i = 0; i < sourceComponents.Count; i++)
         {
+            (string componentType, JsonNode? sourceValue) = sourceComponents.GetAt(i);
             if (sourceValue is not JsonObject sourceEntries)
             {
-                MergeValue(targetComponents, componentType, sourceValue, sourceFilePath);
+                MergeValue(targetComponents, sourceComponents, i, componentType, sourceValue, sourceFilePath, "components");
                 continue;
             }
 
             if (targetComponents[componentType] is not JsonObject targetEntries)
             {
-                targetComponents[componentType] = sourceEntries.DeepClone();
+                sourceComponents.SetAt(i, null);
+                targetComponents[componentType] = sourceEntries;
                 continue;
             }
 
-            MergeEntries(targetEntries, sourceEntries, $"components/{componentType}", sourceFilePath);
+            MergeEntries(targetEntries, sourceEntries, componentType, sourceFilePath, isComponent: true);
         }
     }
 
@@ -181,29 +185,38 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         if (targetDocument[propertyName] is not JsonObject targetEntries)
         {
-            targetDocument[propertyName] = sourceEntries.DeepClone();
+            sourceDocument.Remove(propertyName);
+            targetDocument[propertyName] = sourceEntries;
             return;
         }
 
         MergeEntries(targetEntries, sourceEntries, propertyName, sourceFilePath);
     }
 
-    private static void MergeEntries(JsonObject target, JsonObject source, string section, string sourceFilePath)
+    private static void MergeEntries(JsonObject target, JsonObject source, string section, string sourceFilePath, bool isComponent = false)
     {
-        foreach ((string name, JsonNode? value) in source)
-            MergeValue(target, name, value, sourceFilePath, section);
+        for (var i = 0; i < source.Count; i++)
+        {
+            (string name, JsonNode? value) = source.GetAt(i);
+            MergeValue(target, source, i, name, value, sourceFilePath, section, isComponent);
+        }
     }
 
-    private static void MergeValue(JsonObject target, string name, JsonNode? value, string sourceFilePath, string? section = null)
+    private static void MergeValue(JsonObject target, JsonObject source, int index, string name, JsonNode? value, string sourceFilePath,
+        string section, bool isComponent = false)
     {
         if (!target.TryGetPropertyValue(name, out JsonNode? existingValue))
         {
-            target[name] = value?.DeepClone();
+            source.SetAt(index, null);
+            target[name] = value;
             return;
         }
 
         if (!JsonNode.DeepEquals(existingValue, value))
-            throw new InvalidOperationException($"Conflicting OpenAPI definition '{section ?? "components"}/{name}' in '{sourceFilePath}'.");
+        {
+            string path = isComponent ? $"components/{section}" : section;
+            throw new InvalidOperationException($"Conflicting OpenAPI definition '{path}/{name}' in '{sourceFilePath}'.");
+        }
     }
 
     private static void MergeTags(JsonObject targetDocument, JsonObject sourceDocument)
@@ -213,7 +226,8 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
 
         if (targetDocument["tags"] is not JsonArray targetTags)
         {
-            targetDocument["tags"] = sourceTags.DeepClone();
+            sourceDocument.Remove("tags");
+            targetDocument["tags"] = sourceTags;
             return;
         }
 
@@ -224,10 +238,14 @@ public sealed class FileOperationsUtil : IFileOperationsUtil
         foreach (JsonNode? targetTag in targetTags)
             names.Add(targetTag?["name"]?.GetValue<string>());
 
-        foreach (JsonNode? sourceTag in sourceTags)
+        for (var i = 0; i < sourceTags.Count; i++)
         {
+            JsonNode? sourceTag = sourceTags[i];
             if (names.Add(sourceTag?["name"]?.GetValue<string>()))
-                targetTags.Add(sourceTag?.DeepClone());
+            {
+                sourceTags[i] = null;
+                targetTags.Add(sourceTag);
+            }
         }
     }
 
